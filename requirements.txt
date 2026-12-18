@@ -1,0 +1,15 @@
+
+ecmwf-opendata==0.2.0
+folium==0.15.1
+openmeteo_requests==1.1.0
+openmeteo_sdk==1.7.1
+Pillow==9.5.0
+streamlit==1.31.1
+streamlit-authenticator==0.2.3
+streamlit-folium
+requests-cache
+retry-requests
+numpy
+scipy
+pandas
+requests
