@@ -5,3 +5,5 @@ pyarrow
 pillow>=12.0.0
 scipy
 requests
+folium>=0.19.0
+streamlit-folium>=0.24.0
