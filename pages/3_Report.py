@@ -1,654 +1,419 @@
-
 import streamlit as st
 import folium
-from folium.plugins import MeasureControl
-from folium import FeatureGroup
-from streamlit_folium import folium_static
-
+from folium.plugins import Draw
+from streamlit_folium import st_folium, folium_static
 import pandas as pd
+from datetime import datetime
+import os
+import time
 import numpy as np
-import requests
-import requests_cache
 import openmeteo_requests
-
+import requests_cache
+import pandas as pd
 from retry_requests import retry
+from datetime import datetime, timedelta
+import numpy as np
 from scipy import interpolate
+import requests
 from PIL import Image
 from io import BytesIO
-from datetime import datetime, timedelta
-from pathlib import Path
-
-from app import get_route
-
-st.set_page_config(
-    initial_sidebar_state="collapsed",
-    layout="wide",
-    page_title="Route Planner"
-)
-
-BASE_DIR = Path(__file__).resolve().parents[1]
+from folium.plugins import MeasureControl
+from folium import FeatureGroup
 
 hide_st_style = """
-<style>
-#MainMenu {visibility:hidden;}
-footer {visibility:hidden;}
-header {visibility:hidden;}
-.block-container {padding:20px;}
-.st-emotion-cache-aw8l5d {visibility:hidden;}
-</style>
-"""
+            <style>
+            #MainMenu {visibility: hidden;}
+            footer {visibility: hidden;}
+            header {visibility: hidden;}
+            .block-container {padding: 20px;}
+            .st-emotion-cache-aw8l5d {visibility:hidden;}
+            </style>
+            """
 
-st.markdown(hide_st_style, unsafe_allow_html=True)
-
-
-# =====================================
-# WEATHER DATA
-# =====================================
-
-@st.cache_data(ttl=1800)
+#Define Convenience Functions
 def get_ecmwf_data(lat, lon):
 
-    cache_session = requests_cache.CachedSession(
-        str(BASE_DIR / ".cache"),
-        expire_after=3600
-    )
+    # Setup the Open-Meteo API client with cache and retry on error
+    cache_session = requests_cache.CachedSession('.cache', expire_after = 3600)
+    retry_session = retry(cache_session, retries = 5, backoff_factor = 0.2)
+    openmeteo = openmeteo_requests.Client(session = retry_session)
 
-    retry_session = retry(
-        cache_session,
-        retries=5,
-        backoff_factor=0.2
-    )
-
-    openmeteo = openmeteo_requests.Client(
-        session=retry_session
-    )
-
+    # Make sure all required weather variables are listed here
+    # The order of variables in hourly or daily is important to assign them correctly below
     url = "https://api.open-meteo.com/v1/ecmwf"
-
     params = {
         "latitude": lat,
         "longitude": lon,
-        "hourly": [
-            "temperature_2m",
-            "relative_humidity_2m",
-            "dew_point_2m",
-            "precipitation",
-            "weather_code",
-            "surface_pressure",
-            "cloud_cover",
-            "cloud_cover_low",
-            "cloud_cover_mid",
-            "cloud_cover_high",
-            "wind_speed_10m",
-            "wind_direction_10m",
-            "wind_gusts_10m",
-            "surface_temperature",
-            "temperature_1000hPa",
-            "temperature_925hPa",
-            "temperature_850hPa",
-            "temperature_700hPa",
-            "temperature_500hPa",
-            "temperature_300hPa",
-            "temperature_250hPa",
-            "temperature_200hPa",
-            "relative_humidity_1000hPa",
-            "relative_humidity_925hPa",
-            "relative_humidity_850hPa",
-            "relative_humidity_700hPa",
-            "relative_humidity_500hPa",
-            "relative_humidity_300hPa",
-            "relative_humidity_250hPa",
-            "relative_humidity_200hPa",
-            "windspeed_1000hPa",
-            "windspeed_925hPa",
-            "windspeed_850hPa",
-            "windspeed_700hPa",
-            "windspeed_500hPa",
-            "windspeed_300hPa",
-            "windspeed_250hPa",
-            "windspeed_200hPa",
-            "winddirection_1000hPa",
-            "winddirection_925hPa",
-            "winddirection_850hPa",
-            "winddirection_700hPa",
-            "winddirection_500hPa",
-            "winddirection_300hPa",
-            "winddirection_250hPa",
-            "winddirection_200hPa"
-        ],
-        "wind_speed_unit": "kn",
-        "timezone": "Asia/Kolkata"
+        "hourly": ["temperature_2m", "relative_humidity_2m", "dew_point_2m", "precipitation", "weather_code", "surface_pressure", "cloud_cover", "cloud_cover_low", "cloud_cover_mid", "cloud_cover_high", "wind_speed_10m", "wind_direction_10m", "wind_gusts_10m", "surface_temperature", "temperature_1000hPa", "temperature_925hPa", "temperature_850hPa", "temperature_700hPa", "temperature_500hPa", "temperature_300hPa", "temperature_250hPa", "temperature_200hPa", "temperature_50hPa", "relative_humidity_1000hPa", "relative_humidity_925hPa", "relative_humidity_850hPa", "relative_humidity_700hPa", "relative_humidity_500hPa", "relative_humidity_300hPa", "relative_humidity_250hPa", "relative_humidity_200hPa", "relative_humidity_50hPa", "windspeed_1000hPa", "windspeed_925hPa", "windspeed_850hPa", "windspeed_700hPa", "windspeed_500hPa", "windspeed_300hPa", "windspeed_250hPa", "windspeed_200hPa", "windspeed_50hPa", "winddirection_1000hPa", "winddirection_925hPa", "winddirection_850hPa", "winddirection_700hPa", "winddirection_500hPa", "winddirection_300hPa", "winddirection_250hPa", "winddirection_200hPa", "winddirection_50hPa"],
+        "wind_speed_unit": "kn"
     }
-
     responses = openmeteo.weather_api(url, params=params)
 
-    hourly = responses[0].Hourly()
+    # Process first location. Add a for-loop for multiple locations or weather models
+    response = responses[0]
 
-    data = {
-        "Date_IST": pd.date_range(
-            start=pd.to_datetime(hourly.Time(), unit="s"),
-            periods=hourly.Variables(0).ValuesAsNumpy().size,
-            freq=pd.Timedelta(seconds=hourly.Interval())
-        )
-    }
+    # Process hourly data. The order of variables needs to be the same as requested.
+    hourly = response.Hourly()
+    hourly_temperature_2m = hourly.Variables(0).ValuesAsNumpy()
+    hourly_relative_humidity_2m = hourly.Variables(1).ValuesAsNumpy()
+    hourly_dew_point_2m = hourly.Variables(2).ValuesAsNumpy()
+    hourly_precipitation = hourly.Variables(3).ValuesAsNumpy()
+    hourly_weather_code = hourly.Variables(4).ValuesAsNumpy()
+    hourly_surface_pressure = hourly.Variables(5).ValuesAsNumpy()
+    hourly_cloud_cover = hourly.Variables(6).ValuesAsNumpy()
+    hourly_cloud_cover_low = hourly.Variables(7).ValuesAsNumpy()
+    hourly_cloud_cover_mid = hourly.Variables(8).ValuesAsNumpy()
+    hourly_cloud_cover_high = hourly.Variables(9).ValuesAsNumpy()
+    hourly_wind_speed_10m = hourly.Variables(10).ValuesAsNumpy()
+    hourly_wind_direction_10m = hourly.Variables(11).ValuesAsNumpy()
+    hourly_wind_gusts_10m = hourly.Variables(12).ValuesAsNumpy()
+    hourly_surface_temperature = hourly.Variables(13).ValuesAsNumpy()
+    hourly_temperature_1000hPa = hourly.Variables(14).ValuesAsNumpy()
+    hourly_temperature_925hPa = hourly.Variables(15).ValuesAsNumpy()
+    hourly_temperature_850hPa = hourly.Variables(16).ValuesAsNumpy()
+    hourly_temperature_700hPa = hourly.Variables(17).ValuesAsNumpy()
+    hourly_temperature_500hPa = hourly.Variables(18).ValuesAsNumpy()
+    hourly_temperature_300hPa = hourly.Variables(19).ValuesAsNumpy()
+    hourly_temperature_250hPa = hourly.Variables(20).ValuesAsNumpy()
+    hourly_temperature_200hPa = hourly.Variables(21).ValuesAsNumpy()
+    #hourly_temperature_50hPa = hourly.Variables(22).ValuesAsNumpy()
+    hourly_relative_humidity_1000hPa = hourly.Variables(23).ValuesAsNumpy()
+    hourly_relative_humidity_925hPa = hourly.Variables(24).ValuesAsNumpy()
+    hourly_relative_humidity_850hPa = hourly.Variables(25).ValuesAsNumpy()
+    hourly_relative_humidity_700hPa = hourly.Variables(26).ValuesAsNumpy()
+    hourly_relative_humidity_500hPa = hourly.Variables(27).ValuesAsNumpy()
+    hourly_relative_humidity_300hPa = hourly.Variables(28).ValuesAsNumpy()
+    hourly_relative_humidity_250hPa = hourly.Variables(29).ValuesAsNumpy()
+    hourly_relative_humidity_200hPa = hourly.Variables(30).ValuesAsNumpy()
+    #hourly_relative_humidity_50hPa = hourly.Variables(31).ValuesAsNumpy()
+    hourly_windspeed_1000hPa = hourly.Variables(32).ValuesAsNumpy()
+    hourly_windspeed_925hPa = hourly.Variables(33).ValuesAsNumpy()
+    hourly_windspeed_850hPa = hourly.Variables(34).ValuesAsNumpy()
+    hourly_windspeed_700hPa = hourly.Variables(35).ValuesAsNumpy()
+    hourly_windspeed_500hPa = hourly.Variables(36).ValuesAsNumpy()
+    hourly_windspeed_300hPa = hourly.Variables(37).ValuesAsNumpy()
+    hourly_windspeed_250hPa = hourly.Variables(38).ValuesAsNumpy()
+    hourly_windspeed_200hPa = hourly.Variables(39).ValuesAsNumpy()
+    #hourly_windspeed_50hPa = hourly.Variables(40).ValuesAsNumpy()
+    hourly_winddirection_1000hPa = hourly.Variables(41).ValuesAsNumpy()
+    hourly_winddirection_925hPa = hourly.Variables(42).ValuesAsNumpy()
+    hourly_winddirection_850hPa = hourly.Variables(43).ValuesAsNumpy()
+    hourly_winddirection_700hPa = hourly.Variables(44).ValuesAsNumpy()
+    hourly_winddirection_500hPa = hourly.Variables(45).ValuesAsNumpy()
+    hourly_winddirection_300hPa = hourly.Variables(46).ValuesAsNumpy()
+    hourly_winddirection_250hPa = hourly.Variables(47).ValuesAsNumpy()
+    hourly_winddirection_200hPa = hourly.Variables(48).ValuesAsNumpy()
+    #hourly_winddirection_50hPa = hourly.Variables(49).ValuesAsNumpy()
 
-    variables = [
-        "temperature_2m",
-        "relative_humidity_2m",
-        "dew_point_2m",
-        "precipitation",
-        "weather_code",
-        "surface_pressure",
-        "cloud_cover",
-        "cloud_cover_low",
-        "cloud_cover_mid",
-        "cloud_cover_high",
-        "wind_speed_10m",
-        "wind_direction_10m",
-        "wind_gusts_10m",
-        "surface_temperature",
-        "temperature_1000hPa",
-        "temperature_925hPa",
-        "temperature_850hPa",
-        "temperature_700hPa",
-        "temperature_500hPa",
-        "temperature_300hPa",
-        "temperature_250hPa",
-        "temperature_200hPa",
-        "relative_humidity_1000hPa",
-        "relative_humidity_925hPa",
-        "relative_humidity_850hPa",
-        "relative_humidity_700hPa",
-        "relative_humidity_500hPa",
-        "relative_humidity_300hPa",
-        "relative_humidity_250hPa",
-        "relative_humidity_200hPa",
-        "windspeed_1000hPa",
-        "windspeed_925hPa",
-        "windspeed_850hPa",
-        "windspeed_700hPa",
-        "windspeed_500hPa",
-        "windspeed_300hPa",
-        "windspeed_250hPa",
-        "windspeed_200hPa",
-        "winddirection_1000hPa",
-        "winddirection_925hPa",
-        "winddirection_850hPa",
-        "winddirection_700hPa",
-        "winddirection_500hPa",
-        "winddirection_300hPa",
-        "winddirection_250hPa",
-        "winddirection_200hPa"
-    ]
+    hourly_data = {"date": pd.date_range(
+        start = pd.to_datetime(hourly.Time(), unit = "s", utc = True),
+        end = pd.to_datetime(hourly.TimeEnd(), unit = "s", utc = True),
+        freq = pd.Timedelta(seconds = hourly.Interval()),
+        inclusive = "left"
+    )}
 
-    for i, variable in enumerate(variables):
-        data[variable] = hourly.Variables(i).ValuesAsNumpy()
+    d_vals, m_vals, y_vals, h_vals, date_vals = [],[],[],[], []
+    for d in hourly_data['date'].values:
+        cur_date = pd.Timestamp(d)
+        cur_date_ist = cur_date + timedelta(hours=5, minutes=30)
+        date_vals.append(cur_date_ist)
+        d_vals.append(cur_date_ist.day)
+        m_vals.append(cur_date_ist.month)
+        y_vals.append(cur_date_ist.year)
+        h_vals.append(cur_date_ist.hour)
 
-    df = pd.DataFrame(data)
+    hourly_data['Date_IST'] = date_vals
+    hourly_data['Day'] = d_vals
+    hourly_data['Month'] = m_vals
+    hourly_data['Year'] = y_vals
+    hourly_data['Hour'] = h_vals
+    hourly_data["temperature_2m"] = hourly_temperature_2m
+    hourly_data["relative_humidity_2m"] = hourly_relative_humidity_2m
+    hourly_data["dew_point_2m"] = hourly_dew_point_2m
+    hourly_data["precipitation"] = hourly_precipitation
+    hourly_data["weather_code"] = hourly_weather_code
+    hourly_data["surface_pressure"] = hourly_surface_pressure
+    hourly_data["cloud_cover"] = hourly_cloud_cover
+    hourly_data["cloud_cover_low"] = hourly_cloud_cover_low
+    hourly_data["cloud_cover_mid"] = hourly_cloud_cover_mid
+    hourly_data["cloud_cover_high"] = hourly_cloud_cover_high
+    hourly_data["wind_speed_10m"] = hourly_wind_speed_10m
+    hourly_data["wind_direction_10m"] = hourly_wind_direction_10m
+    hourly_data["wind_gusts_10m"] = hourly_wind_gusts_10m
+    hourly_data["surface_temperature"] = hourly_surface_temperature
+    hourly_data["temperature_1000hPa"] = hourly_temperature_1000hPa
+    hourly_data["temperature_925hPa"] = hourly_temperature_925hPa
+    hourly_data["temperature_850hPa"] = hourly_temperature_850hPa
+    hourly_data["temperature_700hPa"] = hourly_temperature_700hPa
+    hourly_data["temperature_500hPa"] = hourly_temperature_500hPa
+    hourly_data["temperature_300hPa"] = hourly_temperature_300hPa
+    hourly_data["temperature_250hPa"] = hourly_temperature_250hPa
+    hourly_data["temperature_200hPa"] = hourly_temperature_200hPa
+    #hourly_data["temperature_50hPa"] = hourly_temperature_50hPa
+    hourly_data["relative_humidity_1000hPa"] = hourly_relative_humidity_1000hPa
+    hourly_data["relative_humidity_925hPa"] = hourly_relative_humidity_925hPa
+    hourly_data["relative_humidity_850hPa"] = hourly_relative_humidity_850hPa
+    hourly_data["relative_humidity_700hPa"] = hourly_relative_humidity_700hPa
+    hourly_data["relative_humidity_500hPa"] = hourly_relative_humidity_500hPa
+    hourly_data["relative_humidity_300hPa"] = hourly_relative_humidity_300hPa
+    hourly_data["relative_humidity_250hPa"] = hourly_relative_humidity_250hPa
+    hourly_data["relative_humidity_200hPa"] = hourly_relative_humidity_200hPa
+    #hourly_data["relative_humidity_50hPa"] = hourly_relative_humidity_50hPa
+    hourly_data["windspeed_1000hPa"] = hourly_windspeed_1000hPa
+    hourly_data["windspeed_925hPa"] = hourly_windspeed_925hPa
+    hourly_data["windspeed_850hPa"] = hourly_windspeed_850hPa
+    hourly_data["windspeed_700hPa"] = hourly_windspeed_700hPa
+    hourly_data["windspeed_500hPa"] = hourly_windspeed_500hPa
+    hourly_data["windspeed_300hPa"] = hourly_windspeed_300hPa
+    hourly_data["windspeed_250hPa"] = hourly_windspeed_250hPa
+    hourly_data["windspeed_200hPa"] = hourly_windspeed_200hPa
+    #hourly_data["windspeed_50hPa"] = hourly_windspeed_50hPa
+    hourly_data["winddirection_1000hPa"] = hourly_winddirection_1000hPa
+    hourly_data["winddirection_925hPa"] = hourly_winddirection_925hPa
+    hourly_data["winddirection_850hPa"] = hourly_winddirection_850hPa
+    hourly_data["winddirection_700hPa"] = hourly_winddirection_700hPa
+    hourly_data["winddirection_500hPa"] = hourly_winddirection_500hPa
+    hourly_data["winddirection_300hPa"] = hourly_winddirection_300hPa
+    hourly_data["winddirection_250hPa"] = hourly_winddirection_250hPa
+    hourly_data["winddirection_200hPa"] = hourly_winddirection_200hPa
+    #hourly_data["winddirection_50hPa"] = hourly_winddirection_50hPa
 
-    df["Day"] = df["Date_IST"].dt.day
-    df["Month"] = df["Date_IST"].dt.month
-    df["Year"] = df["Date_IST"].dt.year
-    df["Hour"] = df["Date_IST"].dt.hour
+    hourly_dataframe = pd.DataFrame(data = hourly_data, index = None)
+    hourly_dataframe = hourly_dataframe.drop('date', axis = 1)
+    return hourly_dataframe
 
-    return df
+def parsednt(df,d,t):
+    day, month, year = d.split("-")
+    day, month, year = int(day), int(month), int(year)
+    hr = int(t.split(":")[0])
+    minidf = df[(df['Day']==day)&(df['Month']==month)&(df['Year']==year)&(df['Hour']==hr)]
+    return minidf, minidf['surface_pressure'].values[0]
 
+def myround(x, base=5):
+    x = int(x)
+    return base * round(x/base)
 
-# =====================================
-# DATA PARSING
-# =====================================
-
-def parsednt(df, date, time):
-
-    day, month, year = map(int, date.split("-"))
-    hour = int(time.split(":")[0])
-
-    result = df[
-        (df["Day"] == day) &
-        (df["Month"] == month) &
-        (df["Year"] == year) &
-        (df["Hour"] == hour)
-    ]
-
-    if result.empty:
-        raise ValueError(
-            f"No weather data found for {date} {time}"
-        )
-
-    return result, result["surface_pressure"].iloc[0]
-
-
-# =====================================
-# INTERPOLATION
-# =====================================
-
-def interp_for_levels(
-    ht,
-    vals,
-    new_ht,
-    is_wind_dir=False,
-    round_to=5
-):
-
-    if is_wind_dir:
-
-        wrapped = np.unwrap(vals, period=360)
-
-        f = interpolate.interp1d(
-            ht,
-            wrapped,
-            kind="slinear"
-        )
-
-        result = f(new_ht) % 360
-
-        return [
-            10 * round(int(v) / 10)
-            for v in result
-        ]
-
-    f = interpolate.interp1d(
-        ht,
-        vals,
-        kind="slinear"
-    )
-
-    result = f(new_ht)
-
-    return [
-        round_to * round(int(v) / round_to)
-        for v in result
-    ]
-
+def interp_for_levels(ht, vals, new_ht, is_wind_dir = False, round_to=5):
+    if(is_wind_dir):
+        wrapped_winds = np.unwrap(vals, period=360)
+        f = interpolate.interp1d(ht, wrapped_winds ,kind="slinear")
+        interpolated_vals = f(new_ht)
+        actual_vals = []
+        rounded_vals = []
+        for w in interpolated_vals:
+            if(w<0):
+                actual_vals.append(w+360)
+            else:
+                actual_vals.append(w)
+        for v in actual_vals:
+            x = int(v)
+            rounded_vals.append(10 * round(x/10))
+        return rounded_vals
+    else:
+        f = interpolate.interp1d(ht, vals ,kind="slinear")
+        interpolated_vals = f(new_ht)
+        rounded_vals = []
+        for v in interpolated_vals:
+            x = int(v)
+            rounded_vals.append(round_to * round(x/round_to))
+        return rounded_vals
 
 def prepdata(filter_df, new_ht):
+    old_ht = [500,2500,5000,10000,18000,30000,35000,40000]
+    upper_air_df = pd.DataFrame()
+    upper_air_df['Levels'] = new_ht[::-1]
+    wind_dir_list = []
+    wind_speed_list = []
+    temp_list = []
+    for level in ['200hPa', '250hPa', '300hPa', '500hPa', '700hPa', '850hPa', '925hPa', '1000hPa'][::-1]:
+        wind_dir_list.append(filter_df[f'winddirection_{level}'].values[0])
+        wind_speed_list.append(filter_df[f'windspeed_{level}'].values[0])
+        temp_list.append(int(filter_df[f'temperature_{level}'].values[0]))
 
-    old_ht = [
-        500, 2500, 5000, 10000,
-        18000, 30000, 35000, 40000
-    ]
+    new_wind_dir = interp_for_levels(old_ht, wind_dir_list, new_ht, is_wind_dir = True)[::-1]
+    new_wind_speed = interp_for_levels(old_ht, wind_speed_list, new_ht)[::-1]
+    new_temp = interp_for_levels(old_ht, temp_list, new_ht, round_to = 1)[::-1]
 
-    wind_dir = []
-    wind_speed = []
-    temperature = []
+    text_to_be_shown = []
+    for y in range(len(new_wind_dir)):
+        while(new_wind_dir[y]>360):
+            new_wind_dir[y] = new_wind_dir[y]-360
+        wwww = f"{new_wind_dir[y]:03d}/{new_wind_speed[y]:02d}({new_temp[y]:02d})"
+        text_to_be_shown.append(wwww)
 
-    for level in [
-        "200hPa", "250hPa", "300hPa", "500hPa",
-        "700hPa", "850hPa", "925hPa", "1000hPa"
-    ][::-1]:
 
-        wind_dir.append(
-            filter_df[f"winddirection_{level}"].iloc[0]
-        )
+    return text_to_be_shown
 
-        wind_speed.append(
-            filter_df[f"windspeed_{level}"].iloc[0]
-        )
 
-        temperature.append(
-            filter_df[f"temperature_{level}"].iloc[0]
-        )
+all_data = []
 
-    new_wind_dir = interp_for_levels(
-        old_ht, wind_dir, new_ht,
-        is_wind_dir=True
-    )[::-1]
 
-    new_wind_speed = interp_for_levels(
-        old_ht, wind_speed, new_ht
-    )[::-1]
+# Helper function to convert UNIX timestamp to ISO format
+def unix_to_iso(unix_timestamp):
+    timestamp = datetime.fromtimestamp(unix_timestamp)
+    return timestamp.strftime('%Y-%m-%d %H:%M:%S')
 
-    new_temp = interp_for_levels(
-        old_ht, temperature, new_ht,
-        round_to=1
-    )[::-1]
 
-    return [
-        f"{d % 360:03d}/{s:02d}({t:02d})"
-        for d, s, t in zip(
-            new_wind_dir,
-            new_wind_speed,
-            new_temp
-        )
-    ]
+ut_start = 	'latest'  # Example UNIX timestamp for start time
+ut_span = 30
 
+# Step 1: Prepare the URL for the request
+url = f'https://ildn.in/imap-data.php#ut={ut_start}&span={ut_span}'
 
-# =====================================
-# SATELLITE IMAGERY
-# =====================================
 
-def get_satellite_image(url, filename):
+# Step 2: Make the HTTP GET request to retrieve the array buffer
+response = requests.get(url)
 
-    response = requests.get(url, timeout=30)
-    response.raise_for_status()
 
-    image = Image.open(
-        BytesIO(response.content)
-    ).convert("RGB")
 
-    cropped = image.crop(
-        (103, 221, 1206, 1024)
-    )
+# Step 4: Process the response (assuming it's an array buffer)
+data = response.content
 
-    output_path = BASE_DIR / filename
+# Create numpy arrays from the response (assuming similar structure as in the JavaScript code)
+floats = np.frombuffer(data, dtype=np.float32)
+doubles = np.frombuffer(data, dtype=np.float64)
+uint64 = np.frombuffer(data, dtype=np.uint64)
 
-    cropped.save(output_path)
+N = len(floats) // 8  # Assuming 8 float values per stroke (adjust if necessary)
 
-    return str(output_path)
+changed = False
 
+# Step 5: Iterate over the strokes and process them
+for i in range(N):
+    T = unix_to_iso(doubles[i * 4])  # Convert UNIX timestamp to ISO format
 
-# =====================================
-# LIGHTNING DATA
-# =====================================
+    # Extract stroke data (lat, lon, age, id)
+    lat = floats[i * 8 + 2]
+    lon = floats[i * 8 + 3]
+    age = floats[i * 8 + 4]
 
-def get_lightning_data():
+    if age<1800:
+        #Set Colorval
+        if age<=600:
+            cval = "red"
+        elif age > 600 and age < 1200:
+            cval = "yellow"
+        else:
+            cval = "green"
+        all_data.append([T, lat, lon, cval])
 
-    url = "https://ildn.in/imap-data.php"
 
-    response = requests.get(
-        url,
-        params={"ut": "latest", "span": 30},
-        timeout=30
-    )
+def crop_image_from_url(image_url, crop_box, outf_path):
+        # Fetch the image from the URL
+    response = requests.get(image_url)
+    img = Image.open(BytesIO(response.content))
+    
+    # Crop the image (crop_box is a tuple: (left, upper, right, lower))
+    cropped_img = img.crop(crop_box)
+    
+    # Save the cropped image (optional)
+    cropped_img.save(outf_path)
 
-    response.raise_for_status()
 
-    raw = response.content
+st.set_page_config(initial_sidebar_state="collapsed", layout="wide", page_title='Route Planner')
+st.markdown(hide_st_style, unsafe_allow_html=True)
+if('route_name' in st.query_params.keys()):
+    st.subheader(st.query_params['route_name'])
+    route_df = pd.read_csv(os.path.join('routes', f"{st.query_params['route_name']}.csv"))
+    route_df = route_df[route_df.columns[-6:]]
 
-    floats = np.frombuffer(
-        raw[:len(raw) // 4 * 4],
-        dtype=np.float32
-    )
-
-    doubles = np.frombuffer(
-        raw[:len(raw) // 8 * 8],
-        dtype=np.float64
-    )
-
-    N = len(floats) // 8
-
-    result = []
-
-    for i in range(N):
-
-        timestamp = doubles[i * 4]
-
-        lat = floats[i * 8 + 2]
-        lon = floats[i * 8 + 3]
-        age = floats[i * 8 + 4]
-
-        if not np.isfinite([lat, lon, age, timestamp]).all():
-            continue
-
-        if age < 1800:
-
-            if age <= 600:
-                color = "red"
-            elif age < 1200:
-                color = "yellow"
-            else:
-                color = "green"
-
-            result.append([
-                datetime.fromtimestamp(timestamp).strftime(
-                    "%Y-%m-%d %H:%M:%S"
-                ),
-                float(lat),
-                float(lon),
-                color
-            ])
-
-    return result
-
-
-# =====================================
-# REPORT PAGE
-# =====================================
-
-if "route_name" not in st.query_params:
-
-    st.error("No Route Defined!")
-    st.stop()
-
-route_name = st.query_params["route_name"]
-
-st.subheader(route_name)
-
-route_df = get_route(route_name)
-
-if route_df is None:
-
-    st.error("Route not found!")
-    st.stop()
-
-required = [
-    "Point Name",
-    "Latitude",
-    "Longitude",
-    "Date",
-    "Time(IST)"
-]
-
-if not all(c in route_df.columns for c in required):
-
-    st.error("Route CSV has missing columns.")
-    st.stop()
-
-route_df = route_df.copy()
-
-route_df["Latitude"] = pd.to_numeric(
-    route_df["Latitude"], errors="coerce"
-)
-
-route_df["Longitude"] = pd.to_numeric(
-    route_df["Longitude"], errors="coerce"
-)
-
-if route_df[["Latitude", "Longitude"]].isna().any().any():
-
-    st.error("Invalid coordinates in route.")
-    st.stop()
-
-levels = st.multiselect(
-    "Levels to get data (ft):",
-    np.arange(1000, 40000, 500),
-    [
-        1000, 2000, 3000, 5000, 7000,
-        9000, 15000, 18000, 25000, 30000
-    ]
-)
-
-if not levels:
-
-    st.warning("Please select atmospheric levels.")
-    st.stop()
-
-finaldf = pd.DataFrame()
-pressuredf = pd.DataFrame()
-
-finaldf["Levels(ft)"] = levels[::-1]
-pressuredf["Levels(ft)"] = ["Min QNH"]
-
-points_list = []
-
-try:
-
-    progress = st.progress(0)
-
-    for i, row in route_df.iterrows():
-
-        pt_name = row["Point Name"]
-        lat = row["Latitude"]
-        lon = row["Longitude"]
-
+    levels = st.multiselect(
+    'Levels to get data (ft): ',
+    np.arange(1000,40000,500), [1000, 2000, 3000, 5000, 7000, 9000, 15000, 18000, 25000, 30000])
+
+    finaldf = pd.DataFrame()
+    pressuredf = pd.DataFrame()
+    finaldf['Levels(ft)'] = levels[::-1]
+    pressuredf['Levels(ft)'] = ['Min QNH']
+    points_list = []
+    pt_side1 = []
+    pt_side2 = []
+    for i in range(len(route_df['Point Name'].values)):
+        pt_name = route_df['Point Name'].values[i]
+        lat, lon = route_df['Latitude'].values[i], route_df['Longitude'].values[i]
         points_list.append([lat, lon])
-
-        weather_df = get_ecmwf_data(lat, lon)
-
-        minidf, qnh = parsednt(
-            weather_df,
-            str(row["Date"]),
-            str(row["Time(IST)"])
-        )
-
-        key = (
-            f"{pt_name} "
-            f"({row['Date']} {row['Time(IST)']})"
-        )
-
-        finaldf[key] = prepdata(minidf, levels)
-        pressuredf[key] = [int(qnh)]
-
-        progress.progress(
-            int((i + 1) / len(route_df) * 100)
-        )
-
-    progress.empty()
-
-    st.dataframe(
-        finaldf,
-        use_container_width=True
-    )
-
-    st.dataframe(
-        pressuredf,
-        use_container_width=True
-    )
-
-except Exception as e:
-
-    st.error(f"Weather data error: {e}")
-    st.stop()
+        pt_side1.append([lat, lon-1])
+        pt_side2.append([lat, lon+1])
 
 
-# =====================================
-# SATELLITE AND LIGHTNING MAP
-# =====================================
+        minidf, qnh = parsednt(get_ecmwf_data(lat, lon), route_df['Date'].values[i], route_df['Time(IST)'].values[i])
 
-st.info(
-    "Please wait for Satellite Imagery "
-    "and Lightning Strikes Imagery..."
-)
+        finaldf[f"{pt_name}({route_df['Date'].values[i]} {route_df['Time(IST)'].values[i]})"] = prepdata(minidf, levels)
+        pressuredf[f"{pt_name}({route_df['Date'].values[i]} {route_df['Time(IST)'].values[i]})"] = [int(qnh)]
 
-try:
+    #st.dataframe(pd.concat([finaldf, pressuredf]))
+    st.dataframe(finaldf)
 
-    ir_image = get_satellite_image(
-        "https://mausam.imd.gov.in/Satellite/3Dasiasec_ir1.jpg",
-        "ir.jpg"
-    )
+    st.info("Please wait for Satellite Imagery and Lightning Stikes Imagery...")
 
-    vis_image = get_satellite_image(
-        "https://mausam.imd.gov.in/Satellite/3Dasiasec_vis.jpg",
-        "vis.jpg"
-    )
+    
 
-    all_data = get_lightning_data()
 
-    map_ = folium.Map(
-        location=[20, 80],
-        zoom_start=4.5
-    )
 
-    folium.raster_layers.ImageOverlay(
-        image=ir_image,
-        bounds=[[40, 50], [0, 110]],
+    image_url = 'https://mausam.imd.gov.in/Satellite/3Dasiasec_ir1.jpg'
+    crop_box = (103, 221, 1206, 1024)  # Specify the box to crop (left, upper, right, lower)
+    crop_image_from_url(image_url, crop_box, "ir.jpg")
+
+    # Data for VIS Imagery
+    image_url = 'https://mausam.imd.gov.in/Satellite/3Dasiasec_vis.jpg'
+    crop_box = (103, 221, 1206, 1024)  # Specify the box to crop (left, upper, right, lower)
+    crop_image_from_url(image_url, crop_box, "vis.jpg")
+
+
+    # Function to create a folium map with an image overlay
+
+    map_ = folium.Map(location=[20,80], zoom_start=4.5)
+    image = folium.raster_layers.ImageOverlay(
+        image='ir.jpg',
+        bounds=[[40,50], [0, 110]],
         pixelated=True,
         name="IR",
-        opacity=1.0
-    ).add_to(map_)
+        opacity = 1.0,
+    )
+    image.add_to(map_)
 
-    folium.raster_layers.ImageOverlay(
-        image=vis_image,
-        bounds=[[40, 50], [0, 110]],
+    image_vis = folium.raster_layers.ImageOverlay(
+        image='vis.jpg',
+        bounds=[[40,50], [0, 110]],
         pixelated=True,
         name="Visible",
-        opacity=1.0,
+        opacity = 1.0,
         show=False
-    ).add_to(map_)
-
-    lt_layer = FeatureGroup(
-        name="Lightning Strikes"
     )
+    image_vis.add_to(map_)
 
+
+    
+
+    lt_layer = FeatureGroup(name="Lightning Strikes")
+    
     for d in all_data:
-
-        folium.Marker(
-            location=[d[1], d[2]],
-            tooltip=d[0],
-            icon=folium.DivIcon(
-                html=(
-                    f'<div style="background-color:{d[3]};'
-                    'border-radius:50%;'
-                    'width:5px;height:5px;"></div>'
-                )
-            )
-        ).add_to(lt_layer)
-
+        folium.Marker(location=[d[1], d[2]], tooltip=d[0], icon=folium.DivIcon(html=f'<div style="background-color: {d[3]}; border-radius: 50%; width: 5px; height: 5px;"></div>')).add_to(lt_layer)
+        
     lt_layer.add_to(map_)
 
-    route_layer = FeatureGroup(
-        name="Route"
-    )
+    route_layer = FeatureGroup(name="Route")
+    
+    line = folium.PolyLine(locations=points_list, color='yellow', weight=5, opacity=0.8)
 
-    folium.PolyLine(
-        locations=points_list,
-        color="yellow",
-        weight=5,
-        opacity=0.8
-    ).add_to(route_layer)
+    line.add_to(route_layer)
 
-    pt_side1 = [
-        [lat, lon - 1]
-        for lat, lon in points_list
-    ]
-
-    pt_side2 = [
-        [lat, lon + 1]
-        for lat, lon in points_list
-    ]
-
-    folium.PolyLine(
-        locations=pt_side1,
-        color="blue",
-        weight=2.5
-    ).add_to(route_layer)
-
-    folium.PolyLine(
-        locations=pt_side2,
-        color="blue",
-        weight=2.5
-    ).add_to(route_layer)
+    folium.PolyLine(locations=pt_side1, color='blue', weight=2.5, opacity=1).add_to(route_layer)
+    folium.PolyLine(locations=pt_side2, color='blue', weight=2.5, opacity=1).add_to(route_layer)
 
     route_layer.add_to(map_)
-
-    folium.TileLayer(
-        tiles="http://mt0.google.com/vt/lyrs=y&hl=en&x={x}&y={y}&z={z}",
-        name="Google Hybrid",
-        attr="Google"
-    ).add_to(map_)
-
+    folium.TileLayer(tiles='http://mt0.google.com/vt/lyrs=y&hl=en&x={x}&y={y}&z={z}', name = 'Google Hybrid', attr="Google").add_to(map_)
+    st.subheader("Satellite Imagery & Lightning Strikes")
     folium.LayerControl().add_to(map_)
     map_.add_child(MeasureControl())
-
-    st.subheader(
-        "Satellite Imagery & Lightning Strikes"
-    )
-
-    folium_static(
-        map_,
-        width=1000,
-        height=700
-    )
-
-    html_report = map_.get_root().render()
-
-    st.download_button(
-        label="Download HTML report",
-        data=html_report,
-        file_name="sat_lt.html",
-        mime="text/html"
-    )
-
-except Exception as e:
-
-    st.error(f"Satellite/Lightning error: {e}")
+    folium_static(map_, width=1000, height=700)
+    
+    map_.save("abcd.html")
+    
+    with open("abcd.html") as html_content:
+        st.download_button(
+            label="Download HTML report",
+            data=html_content,
+            file_name="sat_lt.html",
+            mime="text/html",)
+        
